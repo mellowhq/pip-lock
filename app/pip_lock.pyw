@@ -1,132 +1,24 @@
 """PiP固定ツール: ブラウザの小窓をクリックがすり抜ける状態にする。"""
 import ctypes
+import getpass
 import queue
 import subprocess
 import sys
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPainter, QPen
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMessageBox,
-                               QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPen
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMenu, QMessageBox,
+                               QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget,
+                               QSystemTrayIcon, QVBoxLayout, QWidget)
 
+import settings
 import startup
 import updater
 from version import VERSION
-
-GWL_EXSTYLE = -20
-WS_EX_TOPMOST = 0x00000008
-WS_EX_TRANSPARENT = 0x00000020
-WS_EX_LAYERED = 0x00080000
-LWA_ALPHA = 0x00000002
-
-# ブラウザが小窓につけるタイトル（空白や記号を除いて比べる）
-PIP_TITLES = {"pictureinpicture", "ピクチャーインピクチャー", "ピクチャインピクチャ"}
-
-
-def is_pip_title(title):
-    plain = "".join(c for c in title.lower() if c not in " -‐・　")
-    return plain in PIP_TITLES
-
-
-class WinApi:
-    """Windowsの窓を調べたり、設定を変えたりする部分。"""
-
-    def __init__(self):
-        from ctypes import wintypes
-        u = ctypes.WinDLL("user32", use_last_error=True)
-        long_ptr = ctypes.c_ssize_t
-        self.proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        u.EnumWindows.argtypes = [self.proc_type, wintypes.LPARAM]
-        u.IsWindowVisible.argtypes = [wintypes.HWND]
-        u.IsWindow.argtypes = [wintypes.HWND]
-        u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        self.get_long = getattr(u, "GetWindowLongPtrW", u.GetWindowLongW)
-        self.set_long = getattr(u, "SetWindowLongPtrW", u.SetWindowLongW)
-        self.get_long.argtypes = [wintypes.HWND, ctypes.c_int]
-        self.get_long.restype = long_ptr
-        self.set_long.argtypes = [wintypes.HWND, ctypes.c_int, long_ptr]
-        self.set_long.restype = long_ptr
-        u.SetLayeredWindowAttributes.argtypes = [
-            wintypes.HWND, wintypes.COLORREF, wintypes.BYTE, wintypes.DWORD]
-        self.u = u
-
-    def windows(self):
-        found = []
-
-        def each(hwnd, _):
-            if self.u.IsWindowVisible(hwnd):
-                text = ctypes.create_unicode_buffer(512)
-                self.u.GetWindowTextW(hwnd, text, 512)
-                if text.value:
-                    found.append((hwnd, text.value))
-            return True
-
-        self.u.EnumWindows(self.proc_type(each), 0)
-        return found
-
-    def exists(self, hwnd):
-        return bool(self.u.IsWindow(hwnd))
-
-    def get_style(self, hwnd):
-        return self.get_long(hwnd, GWL_EXSTYLE)
-
-    def set_style(self, hwnd, style):
-        ctypes.set_last_error(0)
-        old = self.set_long(hwnd, GWL_EXSTYLE, style)
-        return not (old == 0 and ctypes.get_last_error())
-
-    def make_opaque(self, hwnd):
-        return bool(self.u.SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA))
-
-
-class Locker:
-    def __init__(self, api):
-        self.api = api
-        self.added = {}  # 窓の番号 -> このツールが足した設定
-
-    def is_locked(self, hwnd):
-        return bool(self.api.get_style(hwnd) & WS_EX_TRANSPARENT)
-
-    def lock(self, hwnd):
-        style = self.api.get_style(hwnd)
-        if style & WS_EX_TRANSPARENT:
-            return True
-        add = (WS_EX_TRANSPARENT | WS_EX_LAYERED) & ~style
-        if not self.api.set_style(hwnd, style | add):
-            return False
-        # 「重ね表示用の窓」に変えた直後は、濃さを指定しないと見えなくなることがある
-        if add & WS_EX_LAYERED and not self.api.make_opaque(hwnd):
-            self.api.set_style(hwnd, style)
-            return False
-        if not self.is_locked(hwnd):
-            return False
-        self.added[hwnd] = add
-        return True
-
-    def unlock(self, hwnd):
-        # 前回戻せなかった窓は、すり抜けの設定だけ外す
-        add = self.added.pop(hwnd, WS_EX_TRANSPARENT)
-        if self.api.exists(hwnd):
-            self.api.set_style(hwnd, self.api.get_style(hwnd) & ~add)
-
-    def unlock_all(self):
-        for hwnd in list(self.added):
-            self.unlock(hwnd)
-
-    def targets(self, show_all, skip_titles=()):
-        """一覧に出す窓。ふだんは小窓だけ、show_allなら最前面の窓すべて。"""
-        result = []
-        for hwnd, title in self.api.windows():
-            if title in skip_titles:
-                continue
-            pip = is_pip_title(title)
-            top = self.api.get_style(hwnd) & WS_EX_TOPMOST
-            if pip or hwnd in self.added or (show_all and top):
-                result.append((hwnd, title, pip))
-        return result
-
+from winapi import CORNERS, MAX_FADE, Hotkeys, Locker, WinApi, is_pip_title
 
 APP_TITLE = "PiP固定"
 APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
@@ -155,6 +47,16 @@ QPushButton#update:disabled {{ background: {hover}; color: {sub}; }}
 QPushButton#check {{ background: {surface}; border: 1px solid {border}; border-radius: 6px; padding: 8px; }}
 QPushButton#check:hover {{ background: {hover}; }}
 QPushButton#check:disabled {{ color: {sub}; background: transparent; }}
+QPushButton#tab {{ background: transparent; border: 0; border-bottom: 3px solid transparent; padding: 6px 2px; color: {sub}; }}
+QPushButton#tab:checked {{ color: {ink}; border-bottom-color: #e2582a; font-weight: bold; }}
+QPushButton#small {{ background: {surface}; border: 1px solid {border}; border-radius: 6px; padding: 6px 10px; }}
+QPushButton#small:hover {{ background: {hover}; }}
+QPushButton#small:disabled {{ color: {sub}; background: transparent; }}
+QSlider::groove:horizontal {{ height: 4px; background: {border}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ width: 14px; margin: -6px 0; background: {ink}; border-radius: 7px; }}
+QMenu {{ background: {surface}; border: 1px solid {border}; padding: 4px; }}
+QMenu::item {{ padding: 6px 18px; }}
+QMenu::item:selected {{ background: {hover}; }}
 QMessageBox {{ background: {paper}; }}
 """
 
@@ -249,18 +151,42 @@ def rule():
     return QFrame(objectName="rule")
 
 
+def key_from_event(e):
+    """押されたキーを設定の形にする。使えない組み合わせなら理由（文字列）を返す"""
+    mod, names = 0, []
+    for flag, bit, name in ((Qt.KeyboardModifier.ControlModifier, 2, "Ctrl"),
+                            (Qt.KeyboardModifier.AltModifier, 1, "Alt"),
+                            (Qt.KeyboardModifier.ShiftModifier, 4, "Shift")):
+        if e.modifiers() & flag:
+            mod |= bit
+            names.append(name)
+    code = e.key()
+    function = Qt.Key.Key_F1 <= code <= Qt.Key.Key_F24
+    if code == Qt.Key.Key_F12:
+        return "F12はWindowsが使うので選べません"
+    if not function and not mod & 3:
+        return "CtrlかAltと組み合わせるか、F1〜F11を押してください"
+    label = QKeySequence(code).toString()
+    if not label or not e.nativeVirtualKey():
+        return "このキーは使えません"
+    return {"mod": mod, "vk": e.nativeVirtualKey(), "name": "+".join(names + [label])}
+
+
 class App(QWidget):
-    def __init__(self, locker):
+    def __init__(self, locker, store, hotkeys=None):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
-        self.locker = locker
+        self.locker, self.store = locker, store
+        locker.set_fade(store.data["fade"])
         self.released = set()  # 手で解除した窓は自動で固定し直さない
-        self.auto, self.show_all = True, False
+        self.last = []         # ショートカットキーで解除した窓
         self.rows, self.shown, self.problem = {}, None, ""
-        self.events = queue.Queue()  # 裏で動く更新の処理からの知らせ
+        self.events = queue.Queue()  # 裏で動く処理からの知らせ
+        self.hotkeys = hotkeys or Hotkeys(lambda: self.events.put(("hotkey", None)))
         self.found, self.updating = None, False
+        self.capturing, self.quitting = False, False
         self.setWindowTitle(APP_TITLE)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedSize(380, 590)
+        self.setFixedSize(380, 580)
 
         page = QVBoxLayout(self)
         page.setContentsMargins(20, 15, 20, 16)
@@ -269,24 +195,77 @@ class App(QWidget):
         bar = QHBoxLayout()
         bar.setSpacing(8)
         bar.addWidget(Light("#ff5f57", "x", "閉じる", self.close))
-        bar.addWidget(Light("#febc2e", "-", "最小化", self.showMinimized))
+        bar.addWidget(Light("#febc2e", "-", "最小化", self.minimize))
         bar.addStretch()
         name = QLabel(f"{APP_TITLE}  {VERSION}", objectName="sub")
         name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         bar.addWidget(name)
         page.addLayout(bar)
 
-        page.addSpacing(22)
+        page.addSpacing(12)
+        tabs = QHBoxLayout()
+        tabs.setSpacing(18)
+        self.tabs = []
+        for index, text in enumerate(("固定", "設定")):
+            tab = QPushButton(text, objectName="tab")
+            tab.setCheckable(True)
+            tab.setCursor(Qt.CursorShape.PointingHandCursor)
+            tab.clicked.connect(lambda _=False, i=index: self.show_page(i))
+            tabs.addWidget(tab)
+            self.tabs.append(tab)
+        tabs.addStretch()
+        page.addLayout(tabs)
+        page.addWidget(rule())
+
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.build_main())
+        self.pages.addWidget(self.build_settings())
+        page.addWidget(self.pages, 1)
+
+        self.update_button = QPushButton(objectName="update")
+        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button.clicked.connect(self.start_update)
+        self.update_button.hide()
+        page.addSpacing(8)
+        page.addWidget(self.update_button)
+        self.show_page(0)
+
+        self.tray = QSystemTrayIcon(QIcon(str(APP_DIR / "icon.ico")), self)
+        self.tray.setToolTip(APP_TITLE)
+        menu = QMenu(self)
+        menu.addAction("開く", self.show_window)
+        menu.addAction("固定と解除を切り替える", self.toggle_all)
+        menu.addSeparator()
+        menu.addAction("終了", self.quit_app)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self.tray_clicked)
+        self.tray.setVisible(store.data["tray"])
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(1500)
+        self.watcher = QTimer(self)
+        self.watcher.timeout.connect(self.watch_update)
+        self.watcher.start(50)
+        self.apply_key()
+        self.refresh()
+        threading.Thread(target=self.check_update, daemon=True).start()
+
+    def build_main(self):
+        widget = QWidget()
+        col = QVBoxLayout(widget)
+        col.setContentsMargins(0, 16, 0, 0)
+        col.setSpacing(0)
         self.headline = QLabel(objectName="big")
         self.detail = QLabel(objectName="sub")
         self.detail.setWordWrap(True)
         self.detail.setFixedHeight(38)
         self.detail.setAlignment(Qt.AlignmentFlag.AlignTop)
-        page.addWidget(self.headline)
-        page.addSpacing(4)
-        page.addWidget(self.detail)
-        page.addSpacing(10)
-        page.addWidget(rule())
+        col.addWidget(self.headline)
+        col.addSpacing(4)
+        col.addWidget(self.detail)
+        col.addSpacing(8)
+        col.addWidget(rule())
 
         self.area = QScrollArea()
         self.area.setWidgetResizable(True)
@@ -299,38 +278,166 @@ class App(QWidget):
         self.list.addStretch()
         self.area.setWidget(holder)
         holder.setAutoFillBackground(False)
-        page.addWidget(self.area, 1)
+        col.addWidget(self.area, 1)
+        col.addWidget(rule())
 
-        page.addWidget(rule())
-        self.auto_row = Row("自動で固定", "小窓が出たらすぐ固定する", True, self.set_auto)
-        self.all_row = Row("すべての最前面の窓を表示", "小窓が一覧に出ないときに使う", False, self.set_all)
-        page.addWidget(self.auto_row)
-        page.addWidget(self.all_row)
+        col.addSpacing(14)
+        line = QHBoxLayout()
+        line.addWidget(QLabel("固定中の透明度", objectName="title"))
+        line.addStretch()
+        self.fade_label = QLabel(objectName="sub")
+        line.addWidget(self.fade_label)
+        col.addLayout(line)
+        col.addSpacing(8)
+        self.fade = QSlider(Qt.Orientation.Horizontal)
+        self.fade.setRange(0, MAX_FADE)
+        self.fade.setValue(self.store.data["fade"])
+        self.fade.setAccessibleName("固定中の透明度")
+        self.fade.valueChanged.connect(self.set_fade)
+        col.addWidget(self.fade)
+        self.fade_label.setText(f"{self.fade.value()}%")
+
+        col.addSpacing(16)
+        col.addWidget(QLabel("四隅に移動", objectName="title"))
+        col.addSpacing(8)
+        corners = QHBoxLayout()
+        corners.setSpacing(6)
+        self.corner_buttons = {}
+        for key, text in CORNERS:
+            button = QPushButton(text, objectName="small")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda _=False, k=key: self.move_all(k))
+            corners.addWidget(button)
+            self.corner_buttons[key] = button
+        col.addLayout(corners)
+        return widget
+
+    def build_settings(self):
+        widget = QWidget()
+        col = QVBoxLayout(widget)
+        col.setContentsMargins(0, 8, 0, 0)
+        col.setSpacing(0)
+        data = self.store.data
+        self.auto_row = Row("自動で固定", "小窓が出たらすぐ固定する", data["auto"], self.set_auto)
+        self.all_row = Row("すべての最前面の窓を表示", "小窓が一覧に出ないときに使う", data["show_all"], self.set_all)
         note = "最小化した状態で開く" if startup.available() else "インストールした版でだけ使える"
         self.boot_row = Row("PC起動時に起動", note, startup.enabled(), self.set_startup)
         self.boot_row.setEnabled(startup.available())
-        page.addWidget(self.boot_row)
-        page.addSpacing(6)
+        self.tray_row = Row("タスクトレイに入れる", "閉じても右下のアイコンに残る", data["tray"], self.set_tray)
+        self.tray_row.setEnabled(QSystemTrayIcon.isSystemTrayAvailable() or data["tray"])
+        for row in (self.auto_row, self.all_row, self.boot_row, self.tray_row):
+            col.addWidget(row)
+
+        col.addSpacing(6)
+        col.addWidget(rule())
+        col.addSpacing(14)
+        col.addWidget(QLabel("固定と解除のショートカットキー", objectName="title"))
+        self.key_note = QLabel(objectName="sub")
+        self.key_note.setWordWrap(True)
+        self.key_note.setFixedHeight(36)
+        col.addSpacing(2)
+        col.addWidget(self.key_note)
+        col.addSpacing(4)
+        line = QHBoxLayout()
+        line.setSpacing(6)
+        self.key_button = QPushButton(objectName="small")
+        self.key_button.clicked.connect(self.begin_capture)
+        self.key_clear = QPushButton("外す", objectName="small")
+        self.key_clear.clicked.connect(lambda: self.save_key(None))
+        line.addWidget(self.key_button, 1)
+        line.addWidget(self.key_clear)
+        col.addLayout(line)
+        col.addStretch()
 
         self.check_button = QPushButton("更新を確認", objectName="check")
         self.check_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.check_button.clicked.connect(self.manual_check)
-        page.addWidget(self.check_button)
+        col.addWidget(self.check_button)
+        return widget
 
-        self.update_button = QPushButton(objectName="update")
-        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_button.clicked.connect(self.start_update)
-        self.update_button.hide()
-        page.addWidget(self.update_button)
+    def show_page(self, index):
+        if self.capturing:
+            self.end_capture()
+        self.pages.setCurrentIndex(index)
+        for i, tab in enumerate(self.tabs):
+            tab.setChecked(i == index)
 
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.tick)
-        self.timer.start(1500)
-        self.watcher = QTimer(self)
-        self.watcher.timeout.connect(self.watch_update)
-        self.watcher.start(200)
-        self.refresh()
-        threading.Thread(target=self.check_update, daemon=True).start()
+    # ショートカットキー
+    def show_key(self, note=""):
+        key = self.store.data["key"]
+        self.key_button.setText(key["name"] if key else "未割り当て（押して設定）")
+        self.key_clear.setEnabled(bool(key))
+        self.key_note.setText(note or "どの画面を使っていても、このキーで切り替わります。")
+
+    def apply_key(self):
+        ok = self.hotkeys.start(self.store.data["key"])
+        self.show_key("" if ok else "このキーは登録できませんでした。他のアプリが使っているかもしれません。")
+
+    def begin_capture(self):
+        self.hotkeys.stop()
+        self.capturing = True
+        self.key_button.setText("キーを押してください")
+        self.key_note.setText("Escでやめます。")
+        self.setFocus()
+        self.grabKeyboard()
+
+    def end_capture(self):
+        self.capturing = False
+        self.releaseKeyboard()
+        self.apply_key()
+
+    def keyPressEvent(self, e):
+        if not self.capturing or e.key() in (Qt.Key.Key_Shift, Qt.Key.Key_Control,
+                                             Qt.Key.Key_Alt, Qt.Key.Key_AltGr, Qt.Key.Key_Meta):
+            return
+        if e.key() == Qt.Key.Key_Escape:
+            self.end_capture()
+            return
+        key = key_from_event(e)
+        if isinstance(key, str):
+            self.key_note.setText(key)
+        else:
+            self.save_key(key)
+
+    def save_key(self, key):
+        self.capturing = False
+        self.releaseKeyboard()
+        if self.hotkeys.start(key):
+            self.store.set("key", key)
+            self.show_key()
+        else:  # 登録できないキーは保存せず、前の設定に戻す
+            self.hotkeys.start(self.store.data["key"])
+            self.show_key(f"{key['name']} は他のアプリが使っているため、設定できませんでした。")
+
+    def changeEvent(self, e):
+        if e.type() == QEvent.Type.ActivationChange and getattr(self, "capturing", False) and not self.isActiveWindow():
+            self.end_capture()
+        super().changeEvent(e)
+
+    # タスクトレイ
+    def minimize(self):
+        if self.store.data["tray"]:
+            self.hide()
+        else:
+            self.showMinimized()
+
+    def show_window(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def tray_clicked(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self.show_window()
+
+    def set_tray(self):
+        on = self.tray_row.switch.isChecked()
+        self.store.set("tray", on)
+        self.tray.setVisible(on)
+
+    def quit_app(self):
+        self.quitting = True
+        self.close()
 
     # 窓の見た目と移動
     def paintEvent(self, _):
@@ -346,11 +453,46 @@ class App(QWidget):
 
     # 一覧
     def set_auto(self):
-        self.auto = self.auto_row.switch.isChecked()
+        self.store.set("auto", self.auto_row.switch.isChecked())
         self.refresh()
 
     def set_all(self):
-        self.show_all = self.all_row.switch.isChecked()
+        self.store.set("show_all", self.all_row.switch.isChecked())
+        self.refresh()
+
+    def set_fade(self, value):
+        self.fade_label.setText(f"{value}%")
+        self.locker.set_fade(value)
+        self.store.set("fade", value)
+
+    def movable(self):
+        """移動の対象。小窓と、固定している窓"""
+        return [hwnd for hwnd, _, locked in self.shown or [] if locked or hwnd in self.pips]
+
+    def move_all(self, corner):
+        self.refresh()
+        results = [self.locker.move_to(hwnd, corner) for hwnd in self.movable()]
+        self.problem = "" if all(results) else "移動できない窓がありました。"
+        self.shown = None
+        self.refresh()
+
+    def toggle_all(self):
+        """固定中の窓があれば全部解除、なければ固定する"""
+        if self.updating:
+            return
+        self.refresh()
+        locked = [hwnd for hwnd, _, on in self.shown if on]
+        if locked:
+            self.last = locked
+            for hwnd in locked:
+                self.locker.unlock(hwnd)
+                self.released.add(hwnd)
+        else:
+            listed = [hwnd for hwnd, _, _ in self.shown]
+            for hwnd in [h for h in self.last if h in listed] or self.pips:
+                if self.locker.lock(hwnd):
+                    self.released.discard(hwnd)
+        self.shown = None
         self.refresh()
 
     def set_startup(self):
@@ -365,9 +507,10 @@ class App(QWidget):
             self.refresh()
 
     def refresh(self):
-        found = self.locker.targets(self.show_all, (APP_TITLE,))
+        found = self.locker.targets(self.store.data["show_all"], (APP_TITLE,))
+        self.pips = [hwnd for hwnd, _, pip in found if pip]
         self.released &= {r[0] for r in found}
-        if self.auto:
+        if self.store.data["auto"]:
             for hwnd, _, pip in found:
                 if pip and hwnd not in self.released and not self.locker.is_locked(hwnd):
                     if not self.locker.lock(hwnd):
@@ -388,6 +531,8 @@ class App(QWidget):
             self.headline.setText("小窓がありません")
             text = "ブラウザで動画をピクチャー イン ピクチャーにすると、ここに出ます。"
         self.detail.setText(self.problem or text)
+        for button in self.corner_buttons.values():
+            button.setEnabled(bool(self.movable()))
 
     def build_list(self, state):
         while self.list.count() > 1:
@@ -434,7 +579,7 @@ class App(QWidget):
 
     def set_busy(self, busy):
         self.updating = busy
-        for widget in (self.area, self.auto_row, self.all_row, self.update_button):
+        for widget in (self.pages, self.update_button):
             widget.setEnabled(not busy)
 
     def start_update(self):
@@ -463,6 +608,8 @@ class App(QWidget):
             elif kind == "checked":
                 self.check_button.setText(value)
                 self.check_button.setEnabled(True)
+            elif kind == "hotkey":
+                self.toggle_all()
             elif kind == "progress":
                 self.update_button.setText(f"ダウンロード中 {value}%")
             elif kind == "ready":
@@ -471,7 +618,7 @@ class App(QWidget):
                 except OSError as error:
                     self.update_failed(str(error))
                 else:
-                    self.close()
+                    self.quit_app()
                     return
             else:
                 self.update_failed(value)
@@ -482,10 +629,49 @@ class App(QWidget):
         QMessageBox.warning(self, APP_TITLE, f"更新できませんでした。\n{reason}")
 
     def closeEvent(self, event):
+        if self.capturing:
+            self.end_capture()
+        if self.store.data["tray"] and not self.quitting:
+            event.ignore()
+            self.hide()
+            if not self.store.data["tray_told"]:
+                self.tray.showMessage(APP_TITLE, "タスクトレイで動いています。終了は右クリックから。")
+                self.store.set("tray_told", True)
+            return
         self.timer.stop()
         self.watcher.stop()
+        self.hotkeys.stop()
         self.locker.unlock_all()
+        self.tray.hide()
         event.accept()
+        QApplication.quit()
+
+
+def claim_instance(name, quiet):
+    """すでに起動していれば、そちらに知らせて None を返す。最初の1個なら受け口を返す"""
+    socket = QLocalSocket()
+    socket.connectToServer(name)
+    if socket.waitForConnected(500):
+        if not quiet:
+            socket.write(b"show")
+            socket.waitForBytesWritten(500)
+        socket.disconnectFromServer()
+        return None
+    QLocalServer.removeServer(name)
+    server = QLocalServer()
+    server.listen(name)
+    return server
+
+
+def listen_instances(server, window):
+    def connected():
+        while socket := server.nextPendingConnection():
+            socket.readyRead.connect(lambda s=socket: (s.readAll(), window.show_window()))
+            if socket.bytesAvailable():
+                socket.readAll()
+                window.show_window()
+
+    server.newConnection.connect(connected)
 
 
 def main():
@@ -494,16 +680,24 @@ def main():
     # タスクバーでこのアプリ専用のアイコンを使わせる
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("mellowhq.PiPLock")
     app = QApplication(sys.argv)
+    quiet = startup.FLAG in sys.argv
+    server = claim_instance(f"mellowhq.PiPLock.{getpass.getuser()}", quiet)
+    if server is None:
+        return
+    app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
     if app.styleHints().colorScheme() == Qt.ColorScheme.Light:
         C.update(THEMES["light"])
     app.setStyleSheet(STYLE.format(**C))
     app.setWindowIcon(QIcon(str(APP_DIR / "icon.ico")))
-    window = App(Locker(WinApi()))
-    if startup.FLAG in sys.argv:
-        window.showMinimized()
-    else:
+    window = App(Locker(WinApi()), settings.Store())
+    # PCの終了やインストーラーに閉じるよう言われたときは、本当に終了する
+    app.commitDataRequest.connect(lambda _: setattr(window, "quitting", True))
+    listen_instances(server, window)
+    if not quiet:
         window.show()
+    elif not window.store.data["tray"]:
+        window.showMinimized()
     sys.exit(app.exec())
 
 
