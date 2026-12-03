@@ -6,70 +6,85 @@
 <title>PiP固定｜ピクチャー イン ピクチャーの小窓を固定する Windows アプリ</title>
 <meta name="description" content="ブラウザのピクチャー イン ピクチャーを、クリックがすり抜ける状態で固定する Windows 用の無料アプリ。">
 <link rel="icon" href="img/icon.png">
+<meta name="theme-color" content="#07080c">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@700&display=swap">
 <style>
-:root{--ink:#1d1c1a;--paper:#f4f2ed;--sub:#625e55;--line:#d9d5cb;--accent:#e2582a;--night:#1c1b19}
+:root{--ink:#f3f2ee;--sub:#a3a4ab;--line:#ffffff1f;--accent:#ff6a35;--bg:#07080c;--panel:#0f1117}
 *{box-sizing:border-box}
-body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.85 "Hiragino Sans","Yu Gothic UI","Yu Gothic","Noto Sans JP",Meiryo,sans-serif}
+html{background:var(--bg)}
+body{margin:0;color:var(--ink);font:16px/1.85 "Hiragino Sans","Yu Gothic UI","Yu Gothic","Noto Sans JP",Meiryo,sans-serif}
+#sky{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
 a{color:inherit;text-underline-offset:3px}
-.wrap{max-width:980px;margin:0 auto;padding:0 24px}
-header{display:flex;align-items:center;gap:10px;padding:22px 0;border-bottom:1px solid var(--line);font-weight:700}
+.wrap{max-width:1040px;margin:0 auto;padding:0 24px}
+header{display:flex;align-items:center;gap:10px;padding:22px 0;font-weight:700}
 header img{width:28px;height:28px}
 header a{margin-left:auto;font-weight:400;font-size:14px;color:var(--sub)}
-.intro{display:grid;grid-template-columns:1fr 1.15fr;gap:48px;align-items:center;padding:56px 0 64px}
-h1{font-size:30px;line-height:1.5;margin:0 0 14px;letter-spacing:.01em}
-.intro p{margin:0 0 26px;color:var(--sub)}
-.get{display:inline-block;background:var(--ink);color:#fff;text-decoration:none;font-weight:700;padding:13px 26px;border-radius:6px}
-.get:hover{background:#000}
-.meta{display:block;margin-top:10px;font-size:13px;color:var(--sub)}
+.hero{min-height:calc(100vh - 150px);min-height:calc(100svh - 150px);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:40px 0 64px}
+h1{font-family:"Space Grotesk","Hiragino Sans","Yu Gothic UI","Noto Sans JP",sans-serif;font-size:clamp(60px,13vw,148px);line-height:1;letter-spacing:-.04em;margin:0 0 30px;font-weight:700;white-space:nowrap}
+.hero p{margin:0 0 40px;font-size:18px;color:var(--sub)}
+.hero p span{display:inline-block}
+.get{display:inline-block;background:var(--ink);color:#0b0c10;text-decoration:none;font-weight:700;font-size:18px;padding:19px 44px;border-radius:6px;transition:background .15s,color .15s}
+.get:hover,.get:focus-visible{background:var(--accent);color:#0b0c10}
+.meta{display:block;margin-top:16px;font-size:13px;color:var(--sub)}
+.try{max-width:720px;margin:0 auto;padding:0 0 96px}
+.try h2{text-align:center;margin-bottom:22px}
 /* 動きの見本 */
-.stage{position:relative;height:300px;background:#35433d;border-radius:8px;overflow:hidden;color:#fff;user-select:none}
+.stage{position:relative;height:340px;background:#18231f;border:1px solid var(--line);border-radius:8px;overflow:hidden;color:#fff;user-select:none}
 .under{position:absolute;right:26px;bottom:24px;width:190px;height:84px;border:1px solid #ffffff80;border-radius:6px;background:#ffffff14;color:#fff;font:inherit;font-size:14px;cursor:pointer}
-.pip{position:absolute;left:calc(100% - 232px);top:150px;width:220px;height:124px;background:#0e0e0d;border:1px solid #000;box-shadow:0 8px 20px #0006;display:flex;align-items:center;justify-content:center;font-size:13px;color:#cfccc4;cursor:move;touch-action:none}
+.pip{position:absolute;left:calc(100% - 232px);top:190px;width:220px;height:124px;background:#050505;border:1px solid #ffffff40;box-shadow:0 8px 20px #0008;display:flex;align-items:center;justify-content:center;font-size:13px;color:#cfccc4;cursor:move;touch-action:none}
 .locked .pip{pointer-events:none;opacity:.6}
-.say{position:absolute;left:16px;top:12px;right:16px;font-size:13px;line-height:1.6}
-.control{display:flex;align-items:center;gap:12px;margin-top:12px;font-size:14px}
-.switch{width:48px;height:28px;border-radius:14px;border:0;background:#a5a198;position:relative;cursor:pointer;flex:none}
+.say{position:absolute;left:18px;top:14px;right:18px;font-size:13px;line-height:1.6}
+.control{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:18px;font-size:14px}
+.switch{width:48px;height:28px;border-radius:14px;border:0;background:#555862;position:relative;cursor:pointer;flex:none}
 .switch::after{content:"";position:absolute;width:20px;height:20px;border-radius:50%;background:#fff;top:4px;left:4px}
 .switch[aria-checked="true"]{background:var(--accent)}
 .switch[aria-checked="true"]::after{left:24px}
-section{border-top:1px solid var(--line);padding:48px 0;display:grid;grid-template-columns:220px 1fr;gap:32px}
-h2{font-size:18px;margin:0}
-ol{margin:0;padding-left:1.4em}
-li{margin-bottom:12px}
-dl{margin:0;display:grid;grid-template-columns:190px 1fr;row-gap:0}
-dt,dd{margin:0;padding:12px 0;border-bottom:1px solid var(--line)}
-dt{font-weight:700}
-.screens{background:var(--night);color:#eceae5;padding:52px 0}
-.screens .wrap{display:flex;gap:36px;justify-content:center;flex-wrap:wrap}
-figure{margin:0;width:300px;max-width:100%}
+.screens{display:flex;gap:40px;justify-content:center;flex-wrap:wrap;padding:0 0 96px}
+figure{margin:0;width:320px;max-width:100%}
 figure img{width:100%;height:auto;display:block}
-figcaption{font-size:13px;color:#a8a399;margin-top:10px}
+figcaption{font-size:13px;color:var(--sub);margin-top:12px;text-align:center}
+section.row{border-top:1px solid var(--line);padding:56px 0;display:grid;grid-template-columns:240px 1fr;gap:32px}
+h2{font-size:22px;margin:0}
+ol,ul{margin:0;padding-left:1.4em}
+li{margin-bottom:12px}
+dl{margin:0;display:grid;grid-template-columns:200px 1fr}
+dt,dd{margin:0;padding:14px 0;border-bottom:1px solid var(--line)}
+dt{font-weight:700}
+dd{color:#d3d3d6}
+.again{border-top:1px solid var(--line);text-align:center;padding:80px 0}
 footer{border-top:1px solid var(--line);padding:26px 0 48px;font-size:13px;color:var(--sub)}
-@media(max-width:760px){.intro{grid-template-columns:1fr;gap:34px;padding:36px 0 44px}section{grid-template-columns:1fr;gap:16px;padding:36px 0}dl{grid-template-columns:1fr}dt{border:0;padding-bottom:0}dd{padding-top:2px}h1{font-size:23px}}
+@media(max-width:760px){section.row{grid-template-columns:1fr;gap:18px;padding:40px 0}dl{grid-template-columns:1fr}dt{border:0;padding-bottom:0}dd{padding-top:2px}.hero p{font-size:16px}.try,.screens{padding-bottom:64px}}
 </style>
 </head>
 <body>
+<canvas id="sky" aria-hidden="true"></canvas>
 <div class="wrap">
   <header><img src="img/icon.png" alt="">PiP固定<a href="https://github.com/mellowhq/pip-lock">GitHub</a></header>
 
-  <div class="intro">
-    <div>
-      <h1>動画の小窓を、<br>クリックできない状態にする</h1>
-      <p>ゲーム中にピクチャー イン ピクチャーへマウスが当たって、小窓が動いたり反応したりするのを防ぐ Windows アプリです。固定した小窓へのクリックは、下の画面に届きます。</p>
-      <a class="get" href="https://github.com/mellowhq/pip-lock/releases/latest/download/PiPLock-Setup.exe">インストーラーをダウンロード</a>
-      <span class="meta">無料／64ビット版 Windows 用<span id="ver"></span></span>
-    </div>
-    <div>
+  <div class="hero">
+    <h1>PiP固定</h1>
+    <p><span>ピクチャー イン ピクチャーの</span><span>小窓を固定して、</span><span>クリックを下の画面に通すアプリ。</span></p>
+    <a class="get" href="https://github.com/mellowhq/pip-lock/releases/latest/download/PiPLock-Setup.exe">Windows用をダウンロード</a>
+    <span class="meta">無料／64ビット版<span id="ver"></span></span>
+  </div>
+
+  <div class="try">
+    <h2>ここで試す</h2>
       <div class="stage" id="stage">
         <div class="say" id="say" aria-live="polite">右下のボタンは小窓の下に隠れています。固定を入れずに押すと、小窓が反応します。小窓はドラッグで動かせます。</div>
         <button class="under" id="under">下の画面のボタン</button>
         <div class="pip" id="pip">動画の小窓</div>
       </div>
       <div class="control"><button class="switch" id="sw" role="switch" aria-checked="false" aria-label="見本の小窓を固定する"></button><span>見本の小窓を固定する</span></div>
-    </div>
   </div>
 
-  <section>
+  <div class="screens">
+  <figure><img src="img/main.png" alt="固定タブの画面" width="380" height="580"><figcaption>固定の画面。透明度と位置はここで変えます。</figcaption></figure>
+  <figure><img src="img/settings.png" alt="設定タブの画面" width="380" height="580"><figcaption>設定の画面。色は Windows に合わせます。</figcaption></figure>
+  </div>
+
+  <section class="row">
     <h2>入れ方</h2>
     <ol>
       <li>上のボタンから <b>PiPLock-Setup.exe</b> をダウンロードして開きます。</li>
@@ -78,7 +93,7 @@ footer{border-top:1px solid var(--line);padding:26px 0 48px;font-size:13px;color
     </ol>
   </section>
 
-  <section>
+  <section class="row">
     <h2>できること</h2>
     <dl>
       <dt>固定と解除</dt><dd>小窓ごとのスイッチで切り替えます。出てきた小窓を自動で固定することもできます。</dd>
@@ -90,7 +105,7 @@ footer{border-top:1px solid var(--line);padding:26px 0 48px;font-size:13px;color
     </dl>
   </section>
 
-  <section>
+  <section class="row">
     <h2>知っておくこと</h2>
     <ul>
       <li>固定した小窓はマウスで触れません。再生や停止の操作は、解除してから行ってください。</li>
@@ -99,14 +114,13 @@ footer{border-top:1px solid var(--line);padding:26px 0 48px;font-size:13px;color
       <li>非公式の個人制作ツールです。ご自身の判断で使ってください。</li>
     </ul>
   </section>
+
+  <div class="again">
+    <a class="get" href="https://github.com/mellowhq/pip-lock/releases/latest/download/PiPLock-Setup.exe">Windows用をダウンロード</a>
+  </div>
+
+  <footer>不具合の連絡や過去の版は <a href="https://github.com/mellowhq/pip-lock/releases">GitHub のリリース一覧</a> から確認できます。画面の部品に PySide6（Qt for Python、LGPLv3）を使っています。</footer>
 </div>
-
-<div class="screens"><div class="wrap">
-  <figure><img src="img/main.png" alt="固定タブの画面" width="380" height="580"><figcaption>固定の画面。透明度と位置はここで変えます。</figcaption></figure>
-  <figure><img src="img/settings.png" alt="設定タブの画面" width="380" height="580"><figcaption>設定の画面。色は Windows の設定に合わせて変わります。</figcaption></figure>
-</div></div>
-
-<div class="wrap"><footer>不具合の連絡や過去の版は <a href="https://github.com/mellowhq/pip-lock/releases">GitHub のリリース一覧</a> から確認できます。画面の部品に PySide6（Qt for Python、LGPLv3）を使っています。</footer></div>
 
 <script>
 const $=id=>document.getElementById(id), stage=$("stage"), pip=$("pip"), say=$("say");
@@ -125,6 +139,37 @@ pip.onpointerup=()=>{drag=null;say.textContent=moved?"小窓が動きました�
 pip.onpointercancel=()=>drag=null;
 fetch("https://api.github.com/repos/mellowhq/pip-lock/releases/latest").then(r=>r.ok?r.json():null)
   .then(r=>{if(r&&r.tag_name)$("ver").textContent="／最新版 "+r.tag_name.replace(/^v/,"")}).catch(()=>{});
+</script>
+<script>
+// 背景で舞う白い粒
+(()=>{
+  const c=document.getElementById("sky"),g=c.getContext("2d"),still=matchMedia("(prefers-reduced-motion: reduce)");
+  let w=0,h=0,dots=[],last=0;
+  const make=()=>{const near=Math.random();return{x:Math.random()*w,y:Math.random()*h,r:.6+near*near*2.1,v:9+near*26,a:.28+near*.65,p:Math.random()*6.3}};
+  function size(){
+    const d=Math.min(devicePixelRatio||1,2),nw=innerWidth,nh=innerHeight;
+    c.width=nw*d;c.height=nh*d;g.setTransform(d,0,0,d,0,0);
+    const changed=nw!==w;w=nw;h=nh;
+    if(changed)dots=Array.from({length:Math.min(320,Math.round(w*h/4800))},make);
+    paint(0,0);
+  }
+  function paint(dt,t){
+    g.clearRect(0,0,w,h);g.fillStyle="#fff";
+    for(const s of dots){
+      s.y+=s.v*dt;s.x+=Math.sin(t*.4+s.p)*s.v*.35*dt;
+      if(s.y>h+3){s.y=-3;s.x=Math.random()*w}
+      g.globalAlpha=s.a*(.75+.25*Math.sin(t*1.3+s.p*3));
+      g.beginPath();g.arc(s.x,s.y,s.r,0,6.2832);g.fill();
+    }
+    g.globalAlpha=1;
+  }
+  function frame(now){
+    const dt=Math.min(.05,(now-last)/1000||0);last=now;
+    if(!still.matches)paint(dt,now/1000);
+    requestAnimationFrame(frame);
+  }
+  addEventListener("resize",size);size();requestAnimationFrame(frame);
+})();
 </script>
 </body>
 </html>
