@@ -4,8 +4,12 @@ import queue
 import subprocess
 import sys
 import threading
-import tkinter as tk
-from tkinter import messagebox
+from pathlib import Path
+
+from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMessageBox,
+                               QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 import updater
 from version import VERSION
@@ -124,61 +128,273 @@ class Locker:
 
 
 APP_TITLE = "PiP固定"
-BG, FG, SUB, LINE = "#f4f4f2", "#1c1c1c", "#6b6b68", "#d4d4d0"
-FONT = "Yu Gothic UI"
+APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+ACCENT = "#e2582a"
+THEMES = {
+    "light": {"ink": "#1d1c1a", "paper": "#f6f5f2", "line": "#e0ddd6", "surface": "#ffffff",
+              "border": "#c9c5bc", "hover": "#efede8", "sub": "#6a665e", "off": "#a5a198"},
+    "dark": {"ink": "#eceae5", "paper": "#1c1b19", "line": "#34322e", "surface": "#272623",
+             "border": "#4a473f", "hover": "#33312d", "sub": "#a8a399", "off": "#5d5a52"},
+}
+C = dict(THEMES["dark"])  # いま使っている色
+
+STYLE = """
+QWidget {{ color: {ink}; font-family: "Yu Gothic UI", "Meiryo"; font-size: 13px; }}
+QLabel#sub {{ color: {sub}; font-size: 12px; }}
+QLabel#title {{ font-weight: bold; }}
+QLabel#big {{ font-size: 21px; font-weight: bold; }}
+QFrame#rule {{ background: {line}; max-height: 1px; min-height: 1px; border: 0; }}
+QScrollArea, QWidget#list {{ background: transparent; border: 0; }}
+QScrollBar:vertical {{ background: transparent; width: 6px; }}
+QScrollBar::handle:vertical {{ background: {border}; border-radius: 3px; min-height: 24px; }}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+QPushButton#update {{ background: {ink}; color: {paper}; border: 0; border-radius: 6px; padding: 9px; font-weight: bold; }}
+QPushButton#update:disabled {{ background: {hover}; color: {sub}; }}
+QMessageBox {{ background: {paper}; }}
+"""
 
 
-class App:
-    def __init__(self, root, locker):
-        self.root, self.locker = root, locker
-        self.rows = []
+class Light(QPushButton):
+    """左上の丸ボタン。乗せると記号が出る"""
+
+    def __init__(self, color, mark, name, action):
+        super().__init__()
+        self.color, self.mark = color, mark
+        self.setFixedSize(14, 14)
+        self.setToolTip(name)
+        self.setAccessibleName(name)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover)
+        self.clicked.connect(action)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(self.color))
+        p.drawEllipse(QRectF(0.5, 0.5, 13, 13))
+        if self.underMouse():
+            p.setPen(QPen(QColor(0, 0, 0, 170), 1.4))
+            if self.mark == "x":
+                p.drawLine(4, 4, 10, 10)
+                p.drawLine(10, 4, 4, 10)
+            else:
+                p.drawLine(4, 7, 10, 7)
+
+
+class Switch(QPushButton):
+    def __init__(self, on, name):
+        super().__init__()
+        self.setCheckable(True)
+        self.setChecked(on)
+        self.setFixedSize(46, 28)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAccessibleName(name)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not self.isEnabled():
+            p.setOpacity(0.45)
+        p.setPen(QPen(QColor(C["ink"]), 1.5) if self.hasFocus() else Qt.PenStyle.NoPen)
+        p.setBrush(QColor(ACCENT if self.isChecked() else C["off"]))
+        p.drawRoundedRect(QRectF(1, 2, 44, 24), 12, 12)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(QRectF(24 if self.isChecked() else 4, 5, 18, 18))
+
+
+class Row(QWidget):
+    """左に名前と説明、右にスイッチ"""
+
+    def __init__(self, title, note, on, action):
+        super().__init__()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 10, 0, 10)
+        row.setSpacing(12)
+        text = QVBoxLayout()
+        text.setSpacing(1)
+        self.title = QLabel(objectName="title")
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.note = QLabel(note, objectName="sub")
+        text.addWidget(self.title)
+        text.addWidget(self.note)
+        row.addLayout(text, 1)
+        self.switch = Switch(on, title)
+        self.switch.clicked.connect(action)
+        row.addWidget(self.switch)
+        self.full = title
+        self.title.setToolTip(title)
+
+    def resizeEvent(self, _):
+        self.elide()
+
+    def showEvent(self, _):
+        self.elide()
+
+    def elide(self):
+        """長い窓の名前は「…」で省略する"""
+        metrics = self.title.fontMetrics()
+        self.title.setText(metrics.elidedText(self.full, Qt.TextElideMode.ElideRight,
+                                              max(40, self.width() - 62)))
+
+
+def rule():
+    return QFrame(objectName="rule")
+
+
+class App(QWidget):
+    def __init__(self, locker):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
+        self.locker = locker
         self.released = set()  # 手で解除した窓は自動で固定し直さない
-        self.auto = tk.BooleanVar(value=True)
-        self.show_all = tk.BooleanVar(value=False)
-
-        root.title(APP_TITLE)
-        root.configure(bg=BG, padx=18, pady=16)
-        root.minsize(420, 330)
-
-        def label(text, size=10, color=FG, weight="normal"):
-            return tk.Label(root, text=text, bg=BG, fg=color, anchor="w",
-                            justify="left", font=(FONT, size, weight))
-
-        def check(text, var):
-            return tk.Checkbutton(root, text=text, variable=var, bg=BG, fg=FG,
-                                  activebackground=BG, anchor="w", font=(FONT, 10),
-                                  command=self.refresh)
-
-        label("固定した小窓は、クリックしても反応せず、下の画面に届きます。",
-              9, SUB).pack(fill="x")
-        self.list = tk.Listbox(root, height=6, font=(FONT, 10), bg="white", fg=FG,
-                               relief="flat", highlightthickness=1,
-                               highlightbackground=LINE, activestyle="none",
-                               exportselection=False)
-        self.list.pack(fill="both", expand=True, pady=(10, 10))
-        self.list.bind("<Double-Button-1>", lambda e: self.toggle())
-        self.button = tk.Button(root, text="固定する / 解除する", command=self.toggle,
-                                font=(FONT, 11, "bold"), bg=FG, fg="white",
-                                activebackground="#3a3a3a", activeforeground="white",
-                                relief="flat", pady=6)
-        self.button.pack(fill="x")
-        check("小窓が出たら自動で固定する", self.auto).pack(fill="x", pady=(10, 0))
-        check("一覧に出ないとき：最前面の窓をすべて表示", self.show_all).pack(fill="x")
-        self.status = label("", 9, SUB)
-        self.status.pack(fill="x", pady=(8, 0))
-        label(f"バージョン {VERSION}", 8, SUB).pack(fill="x", pady=(6, 0))
-
+        self.auto, self.show_all = True, False
+        self.rows, self.shown, self.problem = {}, None, ""
         self.events = queue.Queue()  # 裏で動く更新の処理からの知らせ
-        self.found = None
-        self.updating = False
-        self.update_button = tk.Button(root, command=self.start_update, font=(FONT, 10),
-                                       bg="white", fg=FG, relief="solid", bd=1, pady=4)
+        self.found, self.updating = None, False
+        self.setWindowTitle(APP_TITLE)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setFixedSize(380, 500)
 
-        root.protocol("WM_DELETE_WINDOW", self.close)
-        self.tick()
+        page = QVBoxLayout(self)
+        page.setContentsMargins(20, 15, 20, 16)
+        page.setSpacing(0)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        bar.addWidget(Light("#ff5f57", "x", "閉じる", self.close))
+        bar.addWidget(Light("#febc2e", "-", "最小化", self.showMinimized))
+        bar.addStretch()
+        name = QLabel(f"{APP_TITLE}  {VERSION}", objectName="sub")
+        name.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        bar.addWidget(name)
+        page.addLayout(bar)
+
+        page.addSpacing(22)
+        self.headline = QLabel(objectName="big")
+        self.detail = QLabel(objectName="sub")
+        self.detail.setWordWrap(True)
+        self.detail.setFixedHeight(38)
+        self.detail.setAlignment(Qt.AlignmentFlag.AlignTop)
+        page.addWidget(self.headline)
+        page.addSpacing(4)
+        page.addWidget(self.detail)
+        page.addSpacing(10)
+        page.addWidget(rule())
+
+        self.area = QScrollArea()
+        self.area.setWidgetResizable(True)
+        self.area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.area.viewport().setAutoFillBackground(False)
+        holder = QWidget(objectName="list")
+        self.list = QVBoxLayout(holder)
+        self.list.setContentsMargins(0, 0, 0, 0)
+        self.list.setSpacing(0)
+        self.list.addStretch()
+        self.area.setWidget(holder)
+        holder.setAutoFillBackground(False)
+        page.addWidget(self.area, 1)
+
+        page.addWidget(rule())
+        self.auto_row = Row("自動で固定", "小窓が出たらすぐ固定する", True, self.set_auto)
+        self.all_row = Row("すべての最前面の窓を表示", "小窓が一覧に出ないときに使う", False, self.set_all)
+        page.addWidget(self.auto_row)
+        page.addWidget(self.all_row)
+
+        self.update_button = QPushButton(objectName="update")
+        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button.clicked.connect(self.start_update)
+        self.update_button.hide()
+        page.addWidget(self.update_button)
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.tick)
+        self.timer.start(1500)
+        self.watcher = QTimer(self)
+        self.watcher.timeout.connect(self.watch_update)
+        self.watcher.start(200)
+        self.refresh()
         threading.Thread(target=self.check_update, daemon=True).start()
-        self.watch_update()
 
+    # 窓の見た目と移動
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setPen(QPen(QColor(C["border"]), 1))
+        p.setBrush(QColor(C["paper"]))
+        p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and e.position().y() < 90:
+            self.windowHandle().startSystemMove()
+
+    # 一覧
+    def set_auto(self):
+        self.auto = self.auto_row.switch.isChecked()
+        self.refresh()
+
+    def set_all(self):
+        self.show_all = self.all_row.switch.isChecked()
+        self.refresh()
+
+    def tick(self):
+        if not self.updating:
+            self.refresh()
+
+    def refresh(self):
+        found = self.locker.targets(self.show_all, (APP_TITLE,))
+        self.released &= {r[0] for r in found}
+        if self.auto:
+            for hwnd, _, pip in found:
+                if pip and hwnd not in self.released and not self.locker.is_locked(hwnd):
+                    if not self.locker.lock(hwnd):
+                        self.released.add(hwnd)
+                        self.problem = "固定できない窓がありました。"
+        state = [(hwnd, title, self.locker.is_locked(hwnd)) for hwnd, title, _ in found]
+        if state != self.shown:  # 変化がないときは作り直さない（ちらつき防止）
+            self.shown = state
+            self.build_list(state)
+        count = sum(locked for _, _, locked in state)
+        if count:
+            self.headline.setText(f"{count}個の小窓を固定中")
+            text = "クリックは下の画面に届きます。動かすときはスイッチを切ってください。"
+        elif state:
+            self.headline.setText("固定していません")
+            text = "スイッチを入れると、小窓がクリックを素通りします。"
+        else:
+            self.headline.setText("小窓がありません")
+            text = "ブラウザで動画をピクチャー イン ピクチャーにすると、ここに出ます。"
+        self.detail.setText(self.problem or text)
+
+    def build_list(self, state):
+        while self.list.count() > 1:
+            widget = self.list.takeAt(0).widget()
+            widget.hide()
+            widget.deleteLater()
+        self.rows = {}
+        for index, (hwnd, title, locked) in enumerate(state):
+            row = Row(title, "固定中" if locked else "ドラッグで動かせます", locked,
+                      lambda _=False, h=hwnd: self.toggle(h))
+            self.list.insertWidget(index, row)
+            self.rows[hwnd] = row
+
+    def toggle(self, hwnd):
+        if self.updating:
+            return
+        self.problem = ""
+        if self.locker.is_locked(hwnd):
+            self.locker.unlock(hwnd)
+            self.released.add(hwnd)
+        elif self.locker.lock(hwnd):
+            self.released.discard(hwnd)
+        else:
+            self.problem = "この窓は固定できませんでした。"
+        self.shown = None
+        self.refresh()
+
+    # 更新
     def check_update(self):
         try:
             found = updater.check()
@@ -187,13 +403,16 @@ class App:
         except Exception:
             pass  # ネットにつながらないときは、そのまま使えるようにする
 
+    def set_busy(self, busy):
+        self.updating = busy
+        for widget in (self.area, self.auto_row, self.all_row, self.update_button):
+            widget.setEnabled(not busy)
+
     def start_update(self):
         if self.updating or not self.found:
             return
-        self.updating = True
-        self.button.config(state="disabled")
-        self.list.config(state="disabled")
-        self.update_button.config(state="disabled", text="ダウンロード中")
+        self.set_busy(True)
+        self.update_button.setText("ダウンロード中")
         threading.Thread(target=self.fetch_update, daemon=True).start()
 
     def fetch_update(self):
@@ -209,11 +428,10 @@ class App:
             kind, value = self.events.get()
             if kind == "found":
                 self.found = value
-                self.update_button.config(text=f"{value[0]} に更新する")
-                self.update_button.pack(fill="x", pady=(8, 0))
-                self.root.geometry("")  # ボタンの分だけ窓を広げる
+                self.update_button.setText(f"{value[0]} に更新する")
+                self.update_button.show()
             elif kind == "progress":
-                self.update_button.config(text=f"ダウンロード中 {value}%")
+                self.update_button.setText(f"ダウンロード中 {value}%")
             elif kind == "ready":
                 try:
                     subprocess.Popen([str(value), "/SILENT"])
@@ -224,80 +442,33 @@ class App:
                     return
             else:
                 self.update_failed(value)
-        self.root.after(200, self.watch_update)
 
     def update_failed(self, reason):
-        self.updating = False
-        self.button.config(state="normal")
-        self.list.config(state="normal")
-        self.update_button.config(state="normal", text="もう一度更新する")
-        messagebox.showerror(APP_TITLE, f"更新できませんでした。\n{reason}")
+        self.set_busy(False)
+        self.update_button.setText("もう一度更新する")
+        QMessageBox.warning(self, APP_TITLE, f"更新できませんでした。\n{reason}")
 
-    def refresh(self):
-        selected = self.selected()
-        self.rows = self.locker.targets(self.show_all.get(), (APP_TITLE,))
-        alive = {r[0] for r in self.rows}
-        self.released &= alive
-        if self.auto.get():
-            for hwnd, _, pip in self.rows:
-                if pip and hwnd not in self.released and not self.locker.is_locked(hwnd):
-                    if not self.locker.lock(hwnd):
-                        self.released.add(hwnd)
-                        self.status.config(text="固定できない窓がありました。")
-        self.list.delete(0, "end")
-        for i, (hwnd, title, _) in enumerate(self.rows):
-            state = "固定中" if self.locker.is_locked(hwnd) else "未固定"
-            self.list.insert("end", f"  [{state}]  {title}")
-            if hwnd == selected:
-                self.list.selection_set(i)
-        if self.rows and not self.list.curselection():
-            self.list.selection_set(0)
-        if not self.rows:
-            self.status.config(text="小窓が見つかりません。ブラウザで小窓を開いてください。")
-        elif self.status.cget("text").startswith("小窓が"):
-            self.status.config(text="")
-
-    def selected(self):
-        pick = self.list.curselection()
-        return self.rows[pick[0]][0] if pick and pick[0] < len(self.rows) else None
-
-    def toggle(self):
-        if self.updating:
-            return
-        hwnd = self.selected()
-        if hwnd is None:
-            return
-        if self.locker.is_locked(hwnd):
-            self.locker.unlock(hwnd)
-            self.released.add(hwnd)
-            self.status.config(text="解除しました。ドラッグで動かせます。")
-        elif self.locker.lock(hwnd):
-            self.released.discard(hwnd)
-            self.status.config(text="固定しました。")
-        else:
-            self.status.config(text="この窓は固定できませんでした。")
-        self.refresh()
-
-    def tick(self):
-        if not self.updating:
-            self.refresh()
-        self.root.after(1500, self.tick)
-
-    def close(self):
+    def closeEvent(self, event):
+        self.timer.stop()
+        self.watcher.stop()
         self.locker.unlock_all()
-        self.root.destroy()
+        event.accept()
 
 
 def main():
     if sys.platform != "win32":
         raise SystemExit("Windows専用です")
-    root = tk.Tk()
-    try:
-        App(root, Locker(WinApi()))
-    except Exception as error:
-        messagebox.showerror(APP_TITLE, str(error))
-        raise
-    root.mainloop()
+    # タスクバーでこのアプリ専用のアイコンを使わせる
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("mellowhq.PiPLock")
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    if app.styleHints().colorScheme() == Qt.ColorScheme.Light:
+        C.update(THEMES["light"])
+    app.setStyleSheet(STYLE.format(**C))
+    app.setWindowIcon(QIcon(str(APP_DIR / "icon.ico")))
+    window = App(Locker(WinApi()))
+    window.show()
+    sys.exit(app.exec())
 
 
 if __name__ == "__main__":

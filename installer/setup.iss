@@ -10,6 +10,7 @@ DisableProgramGroupPage=yes
 DisableDirPage=yes
 OutputDir=..\out
 OutputBaseFilename=PiPLock-Setup
+SetupIconFile=..\app\icon.ico
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
