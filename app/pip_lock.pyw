@@ -11,6 +11,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMessageBox,
                                QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
+import startup
 import updater
 from version import VERSION
 
@@ -259,7 +260,7 @@ class App(QWidget):
         self.found, self.updating = None, False
         self.setWindowTitle(APP_TITLE)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedSize(380, 530)
+        self.setFixedSize(380, 590)
 
         page = QVBoxLayout(self)
         page.setContentsMargins(20, 15, 20, 16)
@@ -305,6 +306,10 @@ class App(QWidget):
         self.all_row = Row("すべての最前面の窓を表示", "小窓が一覧に出ないときに使う", False, self.set_all)
         page.addWidget(self.auto_row)
         page.addWidget(self.all_row)
+        note = "最小化した状態で開く" if startup.available() else "インストールした版でだけ使える"
+        self.boot_row = Row("PC起動時に起動", note, startup.enabled(), self.set_startup)
+        self.boot_row.setEnabled(startup.available())
+        page.addWidget(self.boot_row)
         page.addSpacing(6)
 
         self.check_button = QPushButton("更新を確認", objectName="check")
@@ -347,6 +352,13 @@ class App(QWidget):
     def set_all(self):
         self.show_all = self.all_row.switch.isChecked()
         self.refresh()
+
+    def set_startup(self):
+        try:
+            startup.set_enabled(self.boot_row.switch.isChecked())
+        except OSError as error:
+            self.boot_row.switch.setChecked(startup.enabled())
+            QMessageBox.warning(self, APP_TITLE, f"自動起動を変更できませんでした。\n{error}")
 
     def tick(self):
         if not self.updating:
@@ -488,7 +500,10 @@ def main():
     app.setStyleSheet(STYLE.format(**C))
     app.setWindowIcon(QIcon(str(APP_DIR / "icon.ico")))
     window = App(Locker(WinApi()))
-    window.show()
+    if startup.FLAG in sys.argv:
+        window.showMinimized()
+    else:
+        window.show()
     sys.exit(app.exec())
 
 

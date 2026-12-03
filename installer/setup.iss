@@ -33,3 +33,11 @@ Name: "{autodesktop}\PiP固定"; Filename: "{app}\PiPLock.exe"; Tasks: desktopic
 
 [Run]
 Filename: "{app}\PiPLock.exe"; Description: "{cm:LaunchProgram,PiP固定}"; Flags: nowait postinstall
+
+[Code]
+// アンインストールで自動起動の登録も消す
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'PiPLock');
+end;
