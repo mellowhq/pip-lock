@@ -151,6 +151,9 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
 QPushButton#update {{ background: {ink}; color: {paper}; border: 0; border-radius: 6px; padding: 9px; font-weight: bold; }}
 QPushButton#update:disabled {{ background: {hover}; color: {sub}; }}
+QPushButton#check {{ background: {surface}; border: 1px solid {border}; border-radius: 6px; padding: 8px; }}
+QPushButton#check:hover {{ background: {hover}; }}
+QPushButton#check:disabled {{ color: {sub}; background: transparent; }}
 QMessageBox {{ background: {paper}; }}
 """
 
@@ -256,7 +259,7 @@ class App(QWidget):
         self.found, self.updating = None, False
         self.setWindowTitle(APP_TITLE)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setFixedSize(380, 500)
+        self.setFixedSize(380, 530)
 
         page = QVBoxLayout(self)
         page.setContentsMargins(20, 15, 20, 16)
@@ -302,6 +305,12 @@ class App(QWidget):
         self.all_row = Row("すべての最前面の窓を表示", "小窓が一覧に出ないときに使う", False, self.set_all)
         page.addWidget(self.auto_row)
         page.addWidget(self.all_row)
+        page.addSpacing(6)
+
+        self.check_button = QPushButton("更新を確認", objectName="check")
+        self.check_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_button.clicked.connect(self.manual_check)
+        page.addWidget(self.check_button)
 
         self.update_button = QPushButton(objectName="update")
         self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -395,13 +404,21 @@ class App(QWidget):
         self.refresh()
 
     # 更新
-    def check_update(self):
+    def manual_check(self):
+        self.check_button.setEnabled(False)
+        self.check_button.setText("確認中")
+        threading.Thread(target=self.check_update, args=(True,), daemon=True).start()
+
+    def check_update(self, manual=False):
         try:
             found = updater.check()
             if found:
                 self.events.put(("found", found))
+            elif manual:
+                self.events.put(("checked", "最新版です"))
         except Exception:
-            pass  # ネットにつながらないときは、そのまま使えるようにする
+            if manual:  # 起動時の確認は、失敗しても何も出さない
+                self.events.put(("checked", "確認できませんでした（もう一度押す）"))
 
     def set_busy(self, busy):
         self.updating = busy
@@ -430,6 +447,10 @@ class App(QWidget):
                 self.found = value
                 self.update_button.setText(f"{value[0]} に更新する")
                 self.update_button.show()
+                self.check_button.hide()
+            elif kind == "checked":
+                self.check_button.setText(value)
+                self.check_button.setEnabled(True)
             elif kind == "progress":
                 self.update_button.setText(f"ダウンロード中 {value}%")
             elif kind == "ready":
