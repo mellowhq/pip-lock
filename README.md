@@ -2,6 +2,8 @@
 
 ブラウザのピクチャー イン ピクチャーの小窓を、クリックがすり抜ける状態にする Windows 用ツール。
 
+ダウンロードページ: https://mellowhq.github.io/pip-lock/
+
 ## 使い方
 1. [Releases](../../releases/latest) から `PiPLock-Setup.exe` を入れる
 2. 小窓を開くと自動で固定される
